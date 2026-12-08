@@ -96,6 +96,14 @@ These are the good ones, picked from four real videos. On the way the model also
 
 You need Python 3.11 or newer and any recent ffmpeg. The stock Homebrew or apt build is fine.
 
+**Or skip straight to the autonomous studio** — give it a topic, and agents research it, write the story, storyboard every scene, produce the video, then **evaluate their own work, reject and regenerate what fails, and repeat** until it passes or asks you to decide. Details, agent list and the evaluation harness are in [docs/studio.md](docs/studio.md).
+
+```bash
+ollama pull gemma3:4b            # the agents' local brain: text + vision, fits 16 GB
+shortgen studio run --topic "the dyatlov pass incident"
+shortgen studio status projects/the-dyatlov-pass-incident
+```
+
 **Try it in a minute, with no model downloads.** This runs the whole pipeline with fake models and the real renderer. The output is colour gradients with a test tone, but it proves your install and ffmpeg work.
 
 ```bash
@@ -345,6 +353,7 @@ Getting a good video took two or three rounds of rewording for every story so fa
 | The five example formats end to end (`scripts/e2e.py --images demo`) | All pass every check, with the real voice and bundled art or placeholders standing in for the image model |
 | CLI and MCP server | Tested against the fake pipeline |
 | Ollama planner | Tested against a local stub of Ollama's API, not a real Ollama |
+| The studio (`shortgen studio`) | **Run for real** end to end on a 16 GB Apple Silicon Mac with local Ollama `gemma3:4b` (text + vision): real Wikipedia research with grounded claims, blueprint, script, storyboard, a real ffmpeg render, then three evaluation rounds in which the evaluator caught fabricated facts (critical), the revision loop regenerated exactly the rejected scenes, and the run escalated to a human when the score would not clear the bar. Also unit-tested with scripted models: approval on round 1, targeted revision, budget exhaustion, resume, and the no-vision fallback. See [docs/studio.md](docs/studio.md) |
 | SDXL image adapter (`sdxl`) | **Run for real** on a 16 GB Apple Silicon Mac: four complete videos (`octopus-facts`, `one-light-day`, `pip-the-owl`, `moon-night-off`), about 50 pictures at 768x1344. Reference images (IP-Adapter) and CUDA have not been run |
 | FLUX, Wan, Kokoro (PyTorch), faster-whisper, mlx-whisper adapters | **Not run against real weights.** Tested only against stand-ins for the libraries |
 | Higgsfield adapters (optional, hosted, paid) | **Not run against the live service** (no account). Tested against the real `higgsfield-client` library talking to a pretend server; model ids and argument names come from published examples. See [docs/hosted.md](docs/hosted.md) |

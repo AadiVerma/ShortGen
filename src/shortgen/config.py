@@ -97,6 +97,50 @@ class RuntimeSettings(FrozenModel):
     models_file: Path | None = None
 
 
+class LLMSettings(FrozenModel):
+    """Which LLM the studio agents think with.
+
+    ``backend`` is ``auto`` (use an OpenAI-compatible API when a key is set,
+    else local Ollama), ``ollama`` or ``openai``. Credentials live only in
+    the environment: ``STUDIO_LLM_API_KEY`` and ``STUDIO_LLM_BASE_URL``.
+    """
+
+    backend: Literal["auto", "ollama", "openai"] = "auto"
+    model: str = ""  # empty = the backend's default
+    base_url: str = ""
+
+
+class ResearchSettings(FrozenModel):
+    """How much research one run gathers, and how claims are verified."""
+
+    max_queries: int = Field(default=4, ge=1, le=10)
+    max_sources: int = Field(default=6, ge=1, le=20)
+    #: How the skeptic pass judges claims: lexical grounding (no model, the
+    #: default), an LLM judge (for strong remote models), or off.
+    skeptic: Literal["lexical", "llm", "off"] = "lexical"
+    grounding_threshold: float = Field(default=0.55, ge=0, le=1)
+
+
+class StudioSettingsConfig(FrozenModel):
+    """The studio's tunables. None of these decide how videos look."""
+
+    style_name: str = ""
+    max_rounds: int = Field(default=3, ge=1, le=10)
+    score_threshold: float = Field(default=75.0, ge=0, le=100)
+    max_beat_words: int = Field(default=40, ge=10, le=80)
+    target_words: int = Field(default=140, ge=40, le=2000)
+    words_per_minute: int = Field(default=150, ge=80, le=300)
+    fact_check_enabled: bool = True
+    frame_review_enabled: bool = True
+    require_captions: bool = True
+    max_llm_calls: int = Field(default=250, ge=1)
+    aspect: str = "9:16"
+    voice: str = ""
+    styles_dir: str = "styles"
+    llm: LLMSettings = LLMSettings()
+    research: ResearchSettings = ResearchSettings()
+
+
 class AppConfig(FrozenModel):
     """The fully resolved configuration for one invocation."""
 
@@ -110,6 +154,7 @@ class AppConfig(FrozenModel):
     subtitles: SubtitleSettings
     render: RenderSettings
     runtime: RuntimeSettings
+    studio: StudioSettingsConfig = StudioSettingsConfig()
 
     @property
     def resolution(self) -> Size:

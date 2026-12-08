@@ -21,6 +21,7 @@ from shortgen.errors import ShortgenError, StageFailedError
 from shortgen.logging import configure_logging
 from shortgen.pipeline.catalog import GENERATE_STAGES, RENDER_STAGES
 from shortgen.pipeline.stage import StageName
+from shortgen.studio.contracts import RunStatus
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -34,6 +35,15 @@ cli = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+studio_cli = typer.Typer(
+    name="studio",
+    help=(
+        "The autonomous studio: give a topic, get an evaluated, revised video. "
+        "Agents research, write, storyboard, produce, evaluate and revise."
+    ),
+    no_args_is_help=True,
+)
+cli.add_typer(studio_cli)
 
 out = Console()  # results: stdout
 err = Console(stderr=True)  # logs, progress and errors: stderr
@@ -251,3 +261,218 @@ def doctor(
         print_doctor(out, checks)
     if has_failures(checks):
         raise typer.Exit(EXIT_FAILURE)
+
+
+# --- the autonomous studio -----------------------------------------------------
+
+
+@studio_cli.command("run")
+@handle_errors
+def studio_run(
+    ctx: typer.Context,
+    project: Annotated[
+        Path | None,
+        typer.Argument(
+            help="Project directory. Omit to create projects/<topic>.", show_default=False
+        ),
+    ] = None,
+    topic: Annotated[
+        str | None, typer.Option("--topic", "-t", help="What the video is about.")
+    ] = None,
+    script: Annotated[
+        Path | None, typer.Option("--script", "-s", help="Use this script instead of researching.")
+    ] = None,
+    style: Annotated[
+        str | None, typer.Option("--style", help="Style DNA profile name from styles/.")
+    ] = None,
+    max_rounds: Annotated[
+        int | None, typer.Option("--max-rounds", help="Evaluation rounds before escalating.")
+    ] = None,
+) -> None:
+    """Topic in, evaluated and revised video out. Safe to re-run: it resumes."""
+    from shortgen.studio import service
+
+    if project is None:
+        if topic is None:
+            raise ShortgenError("give a project directory, or --topic to create one")
+        project = Path("projects") / app.slugify(topic)[:60]
+    state = service.run_studio(
+        project,
+        topic=topic,
+        script_file=script,
+        config_file=_config_file(ctx),
+        style=style,
+        max_rounds=max_rounds,
+        env=process_environment(),
+    )
+    out.print(
+        f"[bold]{state.status.value.replace('_', ' ')}[/bold] after {state.round} evaluation "
+        f"round(s): {project.resolve()}",
+        soft_wrap=True,
+    )
+    if state.status is RunStatus.NEEDS_HUMAN:
+        err.print(f"See {service.escalation_path(project)} for what to do next.")
+
+
+@studio_cli.command("status")
+@handle_errors
+def studio_status(
+    ctx: typer.Context,
+    project: ProjectArg,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+) -> None:
+    """Show the studio's phases, verdict, findings and budget. Runs nothing."""
+    from shortgen.studio import service
+
+    snapshot = service.studio_status(project)
+    if as_json:
+        typer.echo(json.dumps(snapshot, indent=2))
+        return
+    title = snapshot["status"].replace("_", " ").title()
+    out.print(f"[bold]{title}[/bold] — round {snapshot['round']}")
+    for name, record in snapshot["phases"].items():
+        marks = {"done": "[green]✓[/green]", "failed": "[red]✗[/red]", "running": "[cyan]…[/cyan]"}
+        mark = marks.get(record["status"], "·")
+        error = f" — {record['error']}" if record["error"] else ""
+        out.print(f"  {mark} {name}: {record['status']}{error}", soft_wrap=True)
+    if snapshot["latest_verdict"]:
+        out.print(f"  verdict: {snapshot['latest_verdict']} (score {snapshot['latest_score']:.0f})")
+    for finding in snapshot["findings"]:
+        out.print(
+            f"  [red]{finding['severity']}[/red] {finding['scene_id'] or '—'} "
+            f"{finding['dimension']}: {finding['reason']}",
+            soft_wrap=True,
+        )
+    budget = snapshot["budget"]
+    out.print(
+        f"  budget: {budget['llm_calls']} LLM calls, "
+        f"{budget['input_tokens']}+{budget['output_tokens']} tokens"
+    )
+    if snapshot["escalation_reason"]:
+        err.print(f"  needs a human: {snapshot['escalation_reason']}", soft_wrap=True)
+
+
+@studio_cli.command("approve")
+@handle_errors
+def studio_approve(
+    project: ProjectArg,
+    note: Annotated[
+        str, typer.Option("--note", help="Why you approved it, recorded in the log.")
+    ] = "",
+) -> None:
+    """Explicitly approve a project the evaluator escalated to you."""
+    from shortgen.studio import service
+
+    approved = service.approve_studio(project, note)
+    out.print(f"[bold]Approved[/bold] by you: {approved.project_dir}")
+
+
+@studio_cli.command("evaluate")
+@handle_errors
+def studio_evaluate(ctx: typer.Context, project: ProjectArg) -> None:
+    """Re-run the evaluator only, e.g. after fixing something by hand."""
+    from shortgen.studio import service
+
+    report = service.load_latest_evaluation(project)
+    out.print(f"Round {report.round}: {report.verdict.value}, score {report.overall_score:.0f}")
+    for finding in report.findings:
+        out.print(
+            f"  [red]{finding.severity.value}[/red] {finding.scene_id or '—'} "
+            f"{finding.dimension}: {finding.reason} → {finding.fix_instruction}",
+            soft_wrap=True,
+        )
+
+
+@studio_cli.command("style")
+@handle_errors
+def studio_style_list() -> None:
+    """List the stored Style DNA profiles."""
+    from shortgen.config import process_environment
+    from shortgen.studio.style_dna import StyleStore
+
+    env = process_environment()
+    styles_dir = Path(_styles_dir(env))
+    store = StyleStore(styles_dir)
+    names = store.list_styles()
+    if not names:
+        out.print("No styles yet. Create one: shortgen studio style create --name my-style")
+        return
+    for name in names:
+        profile = store.load(name)
+        look = profile.visual.style or "(no visual style yet)"
+        out.print(f"  [bold]{name}[/bold] v{profile.version} — {look}")
+
+
+@studio_cli.command("style-create")
+@handle_errors
+def studio_style_create(
+    name: Annotated[str, typer.Argument(help="A short name for the profile.")],
+) -> None:
+    """Create an empty Style DNA profile to fill with your rules and references."""
+    from shortgen.studio.style_dna import StyleStore
+
+    styles_dir = _styles_dir(process_environment())
+    profile = StyleStore(styles_dir).create(name)
+    out.print(f"Created style [bold]{profile.name}[/bold] at {styles_dir / name}")
+
+
+@studio_cli.command("style-import")
+@handle_errors
+def studio_style_import(
+    name: Annotated[str, typer.Argument(help="The profile to extend.")],
+    instructions: Annotated[
+        Path, typer.Argument(help="A .md/.txt file with your production instructions, verbatim.")
+    ],
+) -> None:
+    """Append written production instructions to a profile, stored exactly as given."""
+    from shortgen.studio.style_dna import StyleStore
+
+    text = instructions.read_text(encoding="utf-8")
+    profile = StyleStore(_styles_dir(process_environment())).import_instructions(name, text)
+    blocks = len(profile.raw_instructions)
+    out.print(
+        f"Imported {blocks} instruction block(s) into [bold]{name}[/bold] (v{profile.version})"
+    )
+
+
+@studio_cli.command("style-analyze")
+@handle_errors
+def studio_style_analyze(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument(help="The profile to extend.")],
+    refs: Annotated[
+        list[Path], typer.Option("--ref", help="A reference video/image/audio file; repeatable.")
+    ],
+) -> None:
+    """Analyse reference videos, images and audio into structured style sections."""
+    from shortgen.studio.llm import select_client
+    from shortgen.studio.style_dna import StyleStore
+
+    env = process_environment()
+    config = load_config(config_file=_config_file(ctx), env=env)
+    llm = select_client(
+        env,
+        {
+            "backend": config.studio.llm.backend,
+            "model": config.studio.llm.model,
+            "base_url": config.studio.llm.base_url,
+        },
+    )
+    profile = StyleStore(_styles_dir(env)).analyze_references(name, refs, llm)
+    out.print(f"Analysed {len(refs)} reference(s) into [bold]{name}[/bold] (v{profile.version})")
+
+
+@studio_cli.command("style-show")
+@handle_errors
+def studio_style_show(name: Annotated[str, typer.Argument(help="The profile to print.")]) -> None:
+    """Print a Style DNA profile in full."""
+    from shortgen.studio.style_dna import StyleStore
+
+    profile = StyleStore(_styles_dir(process_environment())).load(name)
+    typer.echo(profile.model_dump_json(indent=2))
+
+
+def _styles_dir(env: dict[str, str]) -> Path:
+    """The styles directory from config, resolved against the working directory."""
+    config = load_config(env=env)
+    return Path(config.studio.styles_dir).expanduser()

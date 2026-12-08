@@ -109,3 +109,29 @@ runtime:
   log_level: INFO
   log_format: console           # console | json
   models_file: null             # optional extra registry merged over configs/models.yaml
+
+# The autonomous studio: topic in, evaluated and revised video out.
+# These settings describe structure and budgets only; the look of the videos
+# comes from Style DNA profiles (styles/<name>/profile.yaml) or the defaults above.
+studio:
+  style_name: ""                # a profile from styles/, or empty for shortgen's default look
+  max_rounds: 3                 # evaluation rounds before escalating to a human
+  score_threshold: 75.0         # approve needs this score AND zero critical findings
+  max_beat_words: 40            # one script beat = one scene; beats must stay under this
+  target_words: 140
+  fact_check_enabled: true      # beat-by-beat check against the research claims
+  frame_review_enabled: true    # vision review of sampled frames (needs a vision-capable LLM)
+  require_captions: true
+  max_llm_calls: 250            # budget guard for the whole run
+  aspect: "9:16"
+  voice: ""                     # empty keeps shortgen's configured voice
+  styles_dir: styles            # where Style DNA profiles live
+  llm:
+    backend: auto               # auto | ollama | openai (any OpenAI-compatible API)
+    model: ""                   # empty = backend default (ollama: gemma3:4b)
+    base_url: ""                # empty = backend default
+  research:
+    max_queries: 4
+    max_sources: 6
+    skeptic: lexical              # lexical grounding (no model) | llm | off
+    grounding_threshold: 0.55     # share of a claim's content words found in its sources
